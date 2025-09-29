@@ -1,4 +1,4 @@
-import asyncio,tempfile, requests, json, aiohttp,pandas as pd, sys,os.path,re,numpy
+import asyncio,tempfile, requests, json, aiohttp,pandas as pd, sys,os.path,re,numpy,json
 from halo import Halo
 
 BASE_URL = None
@@ -7,6 +7,9 @@ TEAM_REQ_SOLVES=float('inf')
 INDIVIDUAL_REQ_SOLVES=float('inf')
 GOOGLE_FORM_PATH=None
 EXPECTED_TEAM_POINTS=float('inf')
+LOCAL_USERS = None
+LOCAL_USER_SOLVES = None
+LOCAL_TEAM_SOLVES= None
 
 def change_all_entr_col_df_lowercase(df:pd.DataFrame,column:str):
     for i,m in df.iterrows():
@@ -132,9 +135,15 @@ def get_data_from_google_form():
     return emails
 
 
-def main(): 
-    ctfd_users = get_data_from_ctfd()
-    ctfd_user_solves, ctfd_team_solves = get_user_team_stats(ctfd_users)
+def main(online_retr:bool): 
+    if online_retr:
+        ctfd_users = get_data_from_ctfd()
+        ctfd_user_solves, ctfd_team_solves = get_user_team_stats(ctfd_users)
+    else:
+        ctfd_users=pd.read_csv(LOCAL_USERS)
+        ctfd_user_solves = json.load(open(LOCAL_USER_SOLVES,"r"))
+        ctfd_team_solves = json.load(open(LOCAL_TEAM_SOLVES,"r"))
+        
     pep_form = get_data_from_google_form()
 
     """
@@ -142,7 +151,10 @@ def main():
         that have at least <REQ_SOLVES>, with a team score of at least <EXPECTED_TEAM_POINTS>
     """
     new_df = pd.DataFrame(columns=["Name","UniKey","Student Number"])
-    count =0
+    pep_count =0
+    no_email_not_found =0
+    no_email_not_found_df = pd.DataFrame(columns=["Name","UniKey","Student Number"])
+
     spinner_filter = Halo(text='Filtering users', spinner='dots')
     spinner_filter.start()
     for index, row in pep_form.iterrows():
@@ -169,49 +181,94 @@ def main():
                 if ctfd_user_solves[user_id] < TEAM_REQ_SOLVES:
                     continue
 
+            new_df.loc[pep_count] = [row['Full Name'],row["UniKey"],row['Student Number']]
+            pep_count+=1
+        elif(user)==0:
+            no_email_not_found_df.loc[no_email_not_found] = [row['Full Name'],row["UniKey"],row['Student Number']]
+            no_email_not_found+=1
 
-            new_df.loc[count] = [row['Full Name'],row["UniKey"],row['Student Number']]
-            count+=1
     spinner_filter.stop()
     spinner = Halo(text='Saving files..', spinner='dots')
     spinner.start()
     new_df.to_csv('PEP.csv',index=False)
     new_df.to_excel('PEP.xlsx',index=False)
+    no_email_not_found_df.to_csv("Invalid_Users.csv",index=False)
+    no_email_not_found_df.to_excel("Invalid_Users.xlsx",index=False)
     spinner.stop()
-    print("Done! Saved as PEP.csv and PEP.xlsx")
+    print("Done! Saved as PEP.csv, PEP.xlsx, Invalid_Users.csv and Invalid_Users.xlsx")
 
 if __name__ =="__main__":
     spinner = Halo(text='Setting up environment Variables', spinner='dots')
     spinner.start()
     # Setup environment
 
-    if len(sys.argv) !=7:
+    if len(sys.argv) <=3:
         raise RuntimeError("Must be in the form:\n\r\t" \
-        "python3 CTFD_sol.py <URL_TO_CTF> <PATH_OF_TOKEN> <PATH_OF_GOOGLE_FORM> <NO_TEAM_SOLVES> <EXP_TEAM_POINTS> <NO_INDIVIDUAL_SOLVES> ")
-
-    BASE_URL = sys.argv[1] if sys.argv[1][-1] =='/' else sys.argv[1]+'/'
-
-    if not os.path.exists(sys.argv[2]):
-        raise FileNotFoundError("Token File doesn't exist")
+        "python3 CTFD_sol.py [-O|-L] ....")
     
-    with open(sys.argv[2],"r") as f:
-        ACCESS_TOKEN = f.readline()
+    if sys.argv[1].lower() == "-o":
+        if len(sys.argv) !=8:
+            raise RuntimeError("Must be in the form:\n\r\t" \
+            "python3 CTFD_sol.py -O <URL_TO_CTF> <PATH_OF_TOKEN> <PATH_OF_GOOGLE_FORM> <NO_TEAM_SOLVES> <EXP_TEAM_POINTS> <NO_INDIVIDUAL_SOLVES>")
+            
+        BASE_URL = sys.argv[2] if sys.argv[2][-1] =='/' else sys.argv[2]+'/'
 
-    if not os.path.exists(sys.argv[3]):
-        raise FileNotFoundError("Google form file doesn't exist")
-    GOOGLE_FORM_PATH = sys.argv[3]    
+        if not os.path.exists(sys.argv[3]):
+            raise FileNotFoundError("Token File doesn't exist")
+        
+        with open(sys.argv[3],"r") as f:
+            ACCESS_TOKEN = f.readline()
 
-    if not sys.argv[4].isdigit():
-        raise ValueError("<NO_TEAM_SOLVES> needs to be an integer")
-    TEAM_REQ_SOLVES=int(sys.argv[4])
-    
-    if not sys.argv[5].isdigit():
-        raise ValueError("<EXP_TEAM_POINTS> needs to be an integer")
-    EXPECTED_TEAM_POINTS=int(sys.argv[5])
+        if not os.path.exists(sys.argv[4]):
+            raise FileNotFoundError("Google form file doesn't exist")
+        GOOGLE_FORM_PATH = sys.argv[4]    
 
-    if not sys.argv[6].isdigit():
-        raise ValueError("<NO_INDIVIDUAL_SOLVES> needs to be an integer")
-    INDIVIDUAL_REQ_SOLVES=int(sys.argv[6])
-    spinner.stop()
+        if not sys.argv[5].isdigit():
+            raise ValueError("<NO_TEAM_SOLVES> needs to be an integer")
+        TEAM_REQ_SOLVES=int(sys.argv[5])
+        
+        if not sys.argv[6].isdigit():
+            raise ValueError("<EXP_TEAM_POINTS> needs to be an integer")
+        EXPECTED_TEAM_POINTS=int(sys.argv[6])
 
-    main()
+        if not sys.argv[7].isdigit():
+            raise ValueError("<NO_INDIVIDUAL_SOLVES> needs to be an integer")
+        INDIVIDUAL_REQ_SOLVES=int(sys.argv[7])
+        spinner.stop()
+
+        main(online_retr=True)
+    elif sys.argv[1].lower() == "-l":
+        if len(sys.argv) !=9:
+            raise RuntimeError("Must be in the form:\n\r\t" \
+            "python3 CTFD_sol.py -L <USERS.CSV> <USER_SOLVES.JSON> <TEAM_SOLVES.JSON> <PATH_OF_GOOGLE_FORM> <NO_TEAM_SOLVES> <EXP_TEAM_POINTS> <NO_INDIVIDUAL_SOLVES>")
+        
+        if not os.path.exists(sys.argv[2]):
+            raise FileNotFoundError("Users.csv file doesn't exist")
+        LOCAL_USERS=sys.argv[2]
+
+        if not os.path.exists(sys.argv[3]):
+            raise FileNotFoundError("User_solves.json file doesn't exist")
+        LOCAL_USER_SOLVES=sys.argv[3]
+
+        if not os.path.exists(sys.argv[4]):
+            raise FileNotFoundError("Team_solves.json file doesn't exist")
+        LOCAL_TEAM_SOLVES=sys.argv[4]
+
+        if not os.path.exists(sys.argv[5]):
+            raise FileNotFoundError("Google form file doesn't exist")
+        GOOGLE_FORM_PATH = sys.argv[5]    
+
+        if not sys.argv[6].isdigit():
+            raise ValueError("<NO_TEAM_SOLVES> needs to be an integer")
+        TEAM_REQ_SOLVES=int(sys.argv[6])
+        
+        if not sys.argv[7].isdigit():
+            raise ValueError("<EXP_TEAM_POINTS> needs to be an integer")
+        EXPECTED_TEAM_POINTS=int(sys.argv[7])
+
+        if not sys.argv[8].isdigit():
+            raise ValueError("<NO_INDIVIDUAL_SOLVES> needs to be an integer")
+        INDIVIDUAL_REQ_SOLVES=int(sys.argv[8])
+        spinner.stop()
+
+        main(online_retr=False)
