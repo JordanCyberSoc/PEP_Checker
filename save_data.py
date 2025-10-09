@@ -1,4 +1,5 @@
 import asyncio,tempfile, requests, json, aiohttp,pandas as pd, sys,os.path,re,numpy
+from halo import Halo
 
 BASE_URL = None
 ACCESS_TOKEN = None
@@ -8,6 +9,8 @@ def change_all_entr_col_df_lowercase(df:pd.DataFrame,column:str):
         df.loc[i,column] = df.loc[i,column].lower()
 
 def get_data_from_ctfd(): 
+    spinner_user = Halo(text=f'Getting users from {BASE_URL}', spinner='dots')
+    spinner_user.start()
     # Send request to ctfd server to get user data
     api_endpoint = "/api/v1/exports/raw"
     url = f"{BASE_URL}{api_endpoint}"
@@ -30,6 +33,7 @@ def get_data_from_ctfd():
         users =df[df["type"]=="user"]
 
         change_all_entr_col_df_lowercase(users,'email')
+        spinner_user.stop()
 
         return users
     
@@ -50,6 +54,8 @@ def get_user_team_stats(users:pd.DataFrame):
                 return {'success':False}
 
     async def main():
+        spinner_user = Halo(text='Fetching user solves', spinner='dots')
+        spinner_user.start()
         #setup asynchronous request pool that gets all users
         url_users = [f"{BASE_URL}api/v1/users/{row['id']}/solves" for i,row in users.iterrows()]
         results_user_dict = {}
@@ -61,25 +67,43 @@ def get_user_team_stats(users:pd.DataFrame):
             
             count =0
             for i,row in users.iterrows():
-                if not result_users[count]['success']:
-                    count+=1
+                if result_users[count]['success']:
+                    results_user_dict[row['id']]=result_users[count]['meta']['count']
+
+                count+=1
+        spinner_user.stop()
+
+        spinner_team = Halo(text='Fetching total team solves', spinner='dots')
+        spinner_team.start()
+        team_solves = {}
+        url_teams_solves = [f"{BASE_URL}api/v1/teams/{int(team_id)}/solves" for team_id in teams]
+        async with aiohttp.ClientSession() as session:
+            task_teams = [fetch_data(session, url) for url in url_teams_solves]
+            results_teams = await asyncio.gather(*task_teams)
+            print(results_teams)
+            for count,team in enumerate(teams):
+                if not results_teams[count].get('success',False):
                     continue
 
-                results_user_dict[row['id']]=result_users[count]['meta']['count']
-                count+=1
+                team_solves[int(team)]=int(results_teams[count]['meta']['count'])
+        
+        spinner_team.stop()
 
-        #setup asynchronous request pool that gets all team scores
+        spinner_team_info = Halo(text='Fetching team info', spinner='dots')
+        spinner_team_info.start()
         url_teams = [f"{BASE_URL}api/v1/teams/{int(team_id)}" for team_id in teams]
         
+        #setup asynchronous request pool that gets all team members
         async with aiohttp.ClientSession() as session:
             task_teams = [fetch_data(session, url) for url in url_teams]
             results_teams = await asyncio.gather(*task_teams)
             
             for count,team in enumerate(teams):
-                if not results_teams[count]['success']:
+                if not results_teams[count].get('success',False):
                     continue
 
-                results_team_dict[int(team)]={'score':results_teams[count]['data']['score'],'no_teammates':len(results_teams[count]['data']['members'])}
+                results_team_dict[int(team)]={'solves':team_solves[int(team)],'no_teammates':len(results_teams[count]['data']['members'])}
+        spinner_team_info.stop()
 
         return results_user_dict, results_team_dict
 
@@ -90,6 +114,8 @@ def main():
     ctfd_users = get_data_from_ctfd()
     ctfd_user_solves, ctfd_team_solves = get_user_team_stats(ctfd_users)
 
+    spinner_save_data = Halo(text='Fetching team info', spinner='dots')
+    spinner_save_data.start()
     ctfd_users.to_csv("users.csv",index=False)
     
     with open("user_solves.json",'w') as f:
@@ -99,7 +125,7 @@ def main():
     with open('ctf_team_solves.json','w') as f:
         f.write(json.dumps(ctfd_team_solves))
         f.close()
-
+    spinner_save_data.stop()
     print("Done! Saved as users.csv, user_solves.json and ctf_team_solves.json")
 
 if __name__ =="__main__":
